@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { fetchDashboardData, fetchVoucherStats, getAllUsersList, fetchAllTransactions } from './storage';
 import type { User } from '../types';
 
@@ -287,7 +287,8 @@ export const downloadWeeklyExcel = async (monday: Date, sunday: Date): Promise<v
   // CREATE WORKBOOK
   // ══════════════════════════════════════════════════════════════════════════════
 
-  const wb = new ExcelJS.Workbook();
+  const { default: Excel } = await import("exceljs");
+  const wb = new Excel.Workbook();
   wb.creator = 'CRM Analytics';
   wb.created = new Date();
 

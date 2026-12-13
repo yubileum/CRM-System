@@ -119,7 +119,7 @@ export const WATemplateConfig: React.FC<WATemplateConfigProps> = ({ onClose }) =
     card: '#0e1e14',
     border: '#1a2e23',
     borderLt: '#243b2e',
-    green: '#006B3F',
+    green: '#6d36db',
     greenLt: '#00c471',
     text: '#a3c4b0',
     textDim: '#4d7260',
@@ -294,7 +294,7 @@ export const WATemplateConfig: React.FC<WATemplateConfigProps> = ({ onClose }) =
               onClick={handleSave}
               disabled={saving}
               className="px-6 py-2.5 rounded-xl text-sm font-black text-white transition-all hover:brightness-110 disabled:opacity-60 flex items-center gap-2"
-              style={{ background: 'linear-gradient(135deg, #006B3F, #008f55)', boxShadow: '0 4px 16px rgba(0,107,63,0.4)' }}
+              style={{ background: 'linear-gradient(135deg, #6d36db, #8454ea)', boxShadow: '0 4px 16px rgba(0,107,63,0.4)' }}
             >
               {saving
                 ? <><RefreshCw size={14} className="animate-spin" /> Menyimpan...</>

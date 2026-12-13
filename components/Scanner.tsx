@@ -11,24 +11,25 @@ interface ScannerProps {
 export const Scanner: React.FC<ScannerProps> = ({ onScan, onClose }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
-  const [permissionGranted, setPermissionGranted] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   // Fix: Added initial value to useRef to resolve "Expected 1 arguments, but got 0" error
   const requestRef = useRef<number | null>(null);
 
   useEffect(() => {
     let stream: MediaStream | null = null;
+    let disposed = false;
 
     const startCamera = async () => {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ 
           video: { facingMode: 'environment' } 
         });
+        if (disposed) { stream.getTracks().forEach(track => track.stop()); return; }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           // Wait for video to be ready to play
           videoRef.current.onloadedmetadata = () => {
-             setPermissionGranted(true);
+             if (disposed) return;
              videoRef.current?.play();
              requestRef.current = requestAnimationFrame(tick);
           };
@@ -67,6 +68,7 @@ export const Scanner: React.FC<ScannerProps> = ({ onScan, onClose }) => {
     startCamera();
 
     return () => {
+      disposed = true;
       if (stream) {
         stream.getTracks().forEach(track => track.stop());
       }
@@ -76,9 +78,6 @@ export const Scanner: React.FC<ScannerProps> = ({ onScan, onClose }) => {
     };
   }, [onScan]);
 
-  const handleSimulateScan = () => {
-    onScan('user-001'); 
-  };
 
   return (
     <div className="fixed inset-0 bg-black z-50 flex flex-col animate-in fade-in duration-300">
@@ -126,15 +125,6 @@ export const Scanner: React.FC<ScannerProps> = ({ onScan, onClose }) => {
         )}
       </div>
 
-      <div className="bg-black/90 p-8 pb-12 flex flex-col items-center gap-4 border-t border-white/10">
-        <button 
-          onClick={handleSimulateScan}
-          className="text-gray-500 text-xs font-medium hover:text-white transition-colors flex items-center gap-2"
-        >
-          <Camera size={14} />
-          <span>Dev: Simulate Scan</span>
-        </button>
-      </div>
 
       <style>{`
         @keyframes scan {

@@ -3,8 +3,7 @@ import { AdminEntry } from '../types';
 const ADMIN_LIST_CACHE_KEY = 'loyalink_admin_list_cache_v1';
 const CACHE_DURATION = 30 * 60 * 1000; // 30 minutes
 
-// API URL - same as storage.ts / stampConfig.ts
-const API_URL = 'https://script.google.com/macros/s/AKfycbwJUABZ9PsGEv91FjlB33kOAsYsMm6oz77isOwtvw2JQQNSpvtwkBdby2EzyZgB7qcmVg/exec';
+import { callApi } from './api';
 
 const DEFAULT_ADMINS: AdminEntry[] = [];
 
@@ -25,16 +24,7 @@ const fetchAdminListFromAPI = async (): Promise<AdminEntry[]> => {
 
     fetchInProgress = (async () => {
         try {
-            const url = new URL(API_URL);
-            url.searchParams.append('action', 'getAdminList');
-
-            const response = await fetch(url.toString(), {
-                method: 'GET',
-                mode: 'cors'
-            });
-
-            const data = await response.json();
-
+            const data = await callApi('getAdminList');
             if (data.success && Array.isArray(data.admins)) {
                 return data.admins as AdminEntry[];
             }
@@ -111,14 +101,7 @@ export const fetchAdminList = async (): Promise<AdminEntry[]> => {
  */
 export const saveAdminList = async (admins: AdminEntry[]): Promise<boolean> => {
     try {
-        const response = await fetch(API_URL, {
-            method: 'POST',
-            mode: 'cors',
-            body: JSON.stringify({ action: 'saveAdminList', admins })
-        });
-
-        const data = await response.json();
-
+        const data = await callApi('saveAdminList', { admins });
         if (data.success) {
             cacheAdmins(admins);
             return true;

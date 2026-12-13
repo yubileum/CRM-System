@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Footer } from './Footer';
 import { Shield, ArrowRight, Lock, User as UserIcon, AlertCircle, Loader2, Sparkles } from 'lucide-react';
-import { setAdminSession } from '../services/storage';
+import { loginAdmin } from '../services/storage';
 import { getBrandConfig } from '../services/branding';
 
 interface AdminLoginProps {
@@ -44,14 +44,10 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLogin }) => {
         setIsLoading(true);
 
         try {
-            if (username === 'admin' && password === 'admin123') {
-                setAdminSession();
-                onLogin();
-            } else {
-                setError('Invalid username or password.');
-            }
+            await loginAdmin(username.trim(), password);
+            onLogin();
         } catch (err: any) {
-            setError('Login failed. Please try again.');
+            setError(err.message);
         } finally {
             setIsLoading(false);
         }
@@ -126,7 +122,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLogin }) => {
 
                 <div className="mt-8 pt-6 border-t border-gray-200 text-center">
                     <a
-                        href="/"
+                        href="#"
                         className="text-sm font-black text-gray-500 hover:text-gray-700 uppercase tracking-widest inline-flex items-center gap-2 hover:gap-3 transition-all"
                     >
                         <span>←</span>

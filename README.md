@@ -1,20 +1,18 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Loyalink · WA Membership
 
-# Run and deploy your AI Studio app
+Kartu stamp untuk kontak WhatsApp. KirimDev tetap mengelola chat pertama dan balasan `/daftar-member`. Frontend ini membaca hasilnya melalui Google Apps Script. Tidak ada form pendaftaran web.
 
-This contains everything you need to run your app locally.
+## Alur pengguna
 
-View your app in AI Studio: https://ai.studio/apps/drive/1xy3n72BGtDq6aGczM0siup69L7EbgnYZ
+- Kontak baru di Sheet1 dapat dicari oleh admin dan diberi stamp meski profil belum lengkap.
+- Member masuk dengan nomor WA dan tanggal lahir (DD/MM/YYYY). Tombol WhatsApp menyiapkan pesan untuk melengkapi tanggal lahir dan domisili.
+- Member dapat membuka kartu QR, riwayat dan voucher. Admin masuk dari `/#admin`, cari kontak atau pindai QR, konfirmasi stamp, buka dashboard, dan ekspor laporan.
+- Data loyalti dimulai dari nol. Tidak ada impor saldo dari aplikasi acuan.
 
-## Run Locally
+## Menjalankan
 
-**Prerequisites:**  Node.js
+Gunakan Node 22 dan npm. Jalankan `npm ci`, lalu `npm run dev`. Perintah pemeriksaan adalah `npm run typecheck`, `npm test` dan `npm run build`. Publikasikan isi dist pada root situs HTTPS terpisah. Perintah opsional `npm run portable` menghasilkan dist/Loyalink.html untuk tinjauan lokal dengan internet.
 
+Konfigurasi default terhubung ke API WA Membership aktif. Untuk pengembangan terisolasi, tetapkan VITE_LOYALINK_API_URL dan VITE_WHATSAPP_NUMBER (kode negara tanpa tanda plus) di .env.local sebelum build. Semua variabel VITE bersifat publik. Gunakan data sintetis untuk uji transaksi.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+[Instalasi backend](backend/DEPLOYMENT_GUIDE.md) · [Hasil tinjauan](REVIEW.md)

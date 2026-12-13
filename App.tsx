@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Footer } from './components/Footer';
 import { MemberView } from './components/MemberView';
-import { AdminView } from './components/AdminView';
+const AdminView = React.lazy(async () => ({ default: (await import('./components/AdminView')).AdminView }));
 import { AuthView } from './components/AuthView';
 import { AdminLogin } from './components/AdminLogin';
 import { User } from './types';
@@ -28,7 +28,8 @@ const App: React.FC = () => {
 
       // Check if URL has #admin hash
       if (window.location.hash === '#admin') {
-        setShowAdminLogin(true);
+        setShowAdminLogin(!checkAdminSession());
+        setIsAdmin(checkAdminSession());
         setInitializing(false);
         return;
       }
@@ -50,6 +51,8 @@ const App: React.FC = () => {
     };
 
     initApp();
+    const expired = () => { setIsAdmin(false); setCurrentUser(null); setShowAdminLogin(checkAdminSession() || location.hash==='#admin'); };
+    window.addEventListener('loyalink:expired', expired);
 
     // Listen for hash changes
     const handleHashChange = () => {
@@ -61,7 +64,7 @@ const App: React.FC = () => {
     };
 
     window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    return () => { window.removeEventListener('hashchange', handleHashChange); window.removeEventListener('loyalink:expired',expired); };
   }, []);
 
   const handleLogin = (user: User | null, admin: boolean) => {
@@ -72,14 +75,15 @@ const App: React.FC = () => {
   const handleAdminLogin = () => {
     setIsAdmin(true);
     setShowAdminLogin(false);
-    window.location.hash = ''; // Clear the hash
+    window.location.hash = '#admin';
   };
 
   const handleLogout = () => {
     logoutUser();
     setCurrentUser(null);
     setIsAdmin(false);
-    window.location.hash = ''; // Clear the hash
+    setShowAdminLogin(isAdmin);
+    window.location.hash = isAdmin ? '#admin' : '';
   };
 
   if (initializing) return (
@@ -109,7 +113,7 @@ const App: React.FC = () => {
 
   // 2. Admin View
   if (isAdmin) {
-    return <AdminView onLogout={handleLogout} />;
+    return <React.Suspense fallback={<p className="p-8 text-center">Memuat panel admin…</p>}><AdminView onLogout={handleLogout} /></React.Suspense>;
   }
 
   // 3. Member View
