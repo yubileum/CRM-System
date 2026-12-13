@@ -6,8 +6,7 @@ import { Scanner } from './Scanner';
 import { BrandSettings } from './BrandSettings';
 import { StampConfigModal } from './StampConfigModal';
 import { DashboardView } from './DashboardView';
-import { logAdminTransaction, generateTransactionCSV, generateMembersCSV, applyStampToUser, resetStampsForUser, fetchUserById, fetchUserByPhone, fetchAllTransactions } from '../services/storage';
-import { sendStampSignal, sendScanSignal, fetchRemoteUser } from '../services/connection';
+import { getAllUsersList, generateTransactionCSV, generateMembersCSV, applyStampToUser, resetStampsForUser, fetchUserById, fetchUserByPhone, fetchAllTransactions } from '../services/storage';
 import { User } from '../types';
 import { getBrandConfig } from '../services/branding';
 
@@ -25,8 +24,16 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
     const [status, setStatus] = useState<'idle' | 'success' | 'error' | 'syncing'>('idle');
     const [message, setMessage] = useState('');
 
+    const [contacts, setContacts] = useState<User[] | null>(null);
+    const [query, setQuery] = useState('');
+    const [incomplete, setIncomplete] = useState(false);
+    const matches = (contacts || []).filter(u => {
+        const term = query.trim().toLowerCase();
+        return (!incomplete || !u.birthDate || !u.address) &&
+          ([u.name, u.address, u.phone].join(' ').toLowerCase().includes(term) ||
+          (/^0[0-9 ]+$/.test(term) && String(u.phone).startsWith(term.replace(/^0/, '62').replace(/ /g,''))));
+    });
     const [pendingUser, setPendingUser] = useState<User | null>(null);
-    const [pendingPeerId, setPendingPeerId] = useState<string | null>(null);
     const [stampCount, setStampCount] = useState(1);
     const brandConfig = getBrandConfig();
 
@@ -39,86 +46,19 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
         setStatus('syncing');
         setMessage('Processing QR Code...');
 
-        let json: any = {};
-        let userId: string | null = null;
-        let peerId: string | null = null;
-
         try {
-            json = JSON.parse(data);
-            userId = json.id || null;
-            peerId = json.pid || null;
-        } catch (e) {
-            if (typeof data === 'string' && (data.startsWith('user-') || data.startsWith('mem-'))) {
-                userId = data;
-            }
-        }
-
-        if (userId) {
+            const id = data.startsWith('{') ? JSON.parse(data).id : data;
+            if (typeof id !== 'string' || !/^mem-[a-zA-Z0-9-]+$/.test(id)) throw new Error();
+            const member = await fetchUserById(id);
+            if (!member) throw new Error();
+            setPendingUser(member);
             setStampCount(1);
-
-            if (peerId) {
-                sendScanSignal(peerId).catch(err => console.warn("Scan signal failed", err));
-            }
-
-            if (json && json.n && typeof json.s === 'number') {
-                setPendingUser({
-                    id: userId,
-                    username: 'Member',
-                    name: json.n,
-                    email: '...',
-                    phone: '...',
-                    stamps: json.s,
-                    maxStamps: json.m || 10,
-                    history: []
-                });
-                setPendingPeerId(peerId);
-                setStatus('idle');
-                return;
-            }
-
-            setMessage('Fetching member from database...');
-            try {
-                const cloudUser = await fetchUserById(userId);
-                if (cloudUser) {
-                    setPendingUser(cloudUser);
-                    setPendingPeerId(peerId);
-                    setStatus('idle');
-                    return;
-                } else {
-                    setStatus('error');
-                    setMessage('Member ID not found in database.');
-                    return;
-                }
-            } catch (err) {
-                setStatus('error');
-                setMessage('Network error fetching member.');
-                return;
-            }
+            setStatus('idle');
+        } catch {
+            setStatus('error');
+            setMessage('QR tidak dikenal. Coba nomor WhatsApp member.');
+            setTimeout(() => setStatus('idle'), 3000);
         }
-
-        if (peerId) {
-            setMessage('Contacting member device (Legacy)...');
-
-            sendScanSignal(peerId).catch(() => { });
-
-            const remoteUser = await fetchRemoteUser(peerId);
-
-            if (remoteUser) {
-                setPendingUser(remoteUser);
-                setPendingPeerId(peerId);
-                setStampCount(1);
-                setStatus('idle');
-            } else {
-                setStatus('error');
-                setMessage('Device unreachable & ID missing. Cannot sync.');
-                setTimeout(() => setStatus('idle'), 4000);
-            }
-            return;
-        }
-
-        setStatus('error');
-        setMessage('Invalid QR Code format.');
-        setTimeout(() => setStatus('idle'), 3000);
     };
 
     const confirmAddStamp = async () => {
@@ -132,11 +72,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
             const updatedUser = await applyStampToUser(pendingUser.id, stampCount);
 
             if (updatedUser) {
-                logAdminTransaction(pendingUser.id, pendingUser.name, 'add', stampCount);
 
-                if (pendingPeerId) {
-                    sendStampSignal(pendingPeerId, stampCount).catch(err => console.warn("P2P Signal failed", err));
-                }
+
 
                 setStatus('success');
                 setMessage(`Added ${stampCount} stamps for ${pendingUser.name}.`);
@@ -151,7 +88,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
             setMessage('Connection failed. Please retry.');
         }
 
-        if (!pendingUser) {
+        {
             setTimeout(() => {
                 setStatus('idle');
                 setMessage('');
@@ -170,7 +107,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
             const updatedUser = await resetStampsForUser(pendingUser.id);
 
             if (updatedUser) {
-                logAdminTransaction(pendingUser.id, pendingUser.name, 'redeem', pendingUser.stamps);
 
                 setStatus('success');
                 setMessage(`Stamp card reset for ${pendingUser.name}. Card is now at 0/${pendingUser.maxStamps}.`);
@@ -208,6 +144,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
         let value = e.target.value;
         value = value.replace(/\D/g, '');
         value = value.replace(/^0+/, '');
+        if (countryCode === '62') value = value.replace(/^628/, '8');
         const maxLength = 12;
         if (value.length > maxLength) {
             value = value.substring(0, maxLength);
@@ -241,7 +178,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
 
             if (user) {
                 setPendingUser(user);
-                setPendingPeerId(null); // No peer connection for manual input
                 setStampCount(1);
                 setStatus('idle');
                 setShowManualInput(false);
@@ -270,7 +206,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `dice_report_${new Date().toISOString().split('T')[0]}.csv`;
+            a.download = `loyalink_report_${new Date().toISOString().split('T')[0]}.csv`;
             a.click();
             setStatus('success');
             setMessage(`Downloaded ${transactions.length} transaction${transactions.length !== 1 ? 's' : ''}.`);
@@ -290,7 +226,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `dice_members_${new Date().toISOString().split('T')[0]}.csv`;
+        a.download = `loyalink_members_${new Date().toISOString().split('T')[0]}.csv`;
         a.click();
         setStatus('idle');
     };
@@ -304,7 +240,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
 
             {/* Header */}
             <header className="relative z-10 bg-gray-900/80 backdrop-blur-xl border-b border-gray-700/50 sticky top-0 shadow-xl">
-                <div className="max-w-2xl mx-auto px-6 py-4 flex items-center justify-between">
+                <div className="max-w-2xl mx-auto px-4 py-4 flex flex-wrap gap-3 items-center justify-between">
                     <div className="flex items-center gap-3">
                         <div className="w-10 h-10 bg-gradient-to-br from-brand-500 to-brand-600 rounded-xl flex items-center justify-center shadow-lg shadow-brand-500/30">
                             <Cloud size={20} className="text-white" />
@@ -424,7 +360,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
                                 Logs
                             </button>
                             <button
-                                onClick={downloadMembers}
+                                onClick={async () => {
+                                    setQuery(''); setIncomplete(false); setStatus('syncing');
+                                    const list = await getAllUsersList();
+                                    setStatus('idle'); setContacts(list);
+                                }}
                                 className="bg-gray-700/50 hover:bg-gray-700 border border-gray-600 active:scale-95 transition-all text-gray-300 font-bold py-4 rounded-xl flex items-center justify-center gap-2 text-sm uppercase tracking-wider"
                             >
                                 <Users size={16} />
@@ -436,6 +376,36 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
 
                 <Footer light />
             </main>
+
+            {contacts && (
+                <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center p-4">
+                  <section role="dialog" aria-label="Kontak WhatsApp" className="w-full max-w-lg bg-white text-slate-900 rounded-3xl p-5">
+                    <header className="flex items-center justify-between mb-4">
+                      <h2 className="text-xl font-bold">Kontak WhatsApp · {contacts.length}</h2>
+                      <button aria-label="Tutup" onClick={() => setContacts(null)}><X/></button>
+                    </header>
+                    <input type="search" placeholder="Cari nama, nomor, atau domisili" value={query}
+                      onChange={e => setQuery(e.target.value)} className="w-full p-3 rounded-xl border border-slate-200"/>
+                    <div className="flex justify-between py-4 text-sm">
+                      <label><input type="checkbox" checked={incomplete} onChange={e=>setIncomplete(e.target.checked)}/> Profil belum lengkap</label>
+                      <button onClick={downloadMembers} className="text-brand-700 font-bold">Unduh semua CSV</button>
+                    </div>
+                    <div className="overflow-y-auto max-h-[50vh] divide-y">
+                      {!matches.length && <p className="py-6 text-center">{contacts.length ? 'Kontak tidak ditemukan.' : 'Data belum tersedia. Buka kembali untuk memuat ulang.'}</p>}
+                      {matches.map(u => (
+                        <button key={u.id} className="w-full text-left flex justify-between items-center gap-3 py-3 hover:bg-violet-50"
+                          onClick={()=>{setContacts(null); setPendingUser(u); setStampCount(1);}}>
+                          <span className="min-w-0"><strong className="block truncate">{u.name}</strong>
+                            <span className="text-xs text-slate-600">{u.phone} · {u.address || 'Domisili belum diisi'}</span>
+                            {(!u.birthDate || !u.address) && <span className="block text-xs text-amber-700">Profil belum lengkap</span>}
+                          </span>
+                          <span className="text-sm text-brand-700 font-bold whitespace-nowrap">{u.stamps}/{u.maxStamps} stamp</span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                </div>
+            )}
 
             {/* Confirmation Modal */}
             {pendingUser && (
@@ -459,10 +429,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onLogout }) => {
                             {/* User Info */}
                             <div>
                                 <h3 className="text-2xl font-black text-white leading-none mb-2">{pendingUser.name}</h3>
-                                <div className={`inline-flex items-center gap-2 text-xs font-black uppercase tracking-widest px-3 py-1.5 rounded-full ${pendingPeerId ? 'bg-green-500/20 text-green-400 border border-green-500/30' : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'}`}>
-                                    {pendingPeerId ? <Wifi size={14} /> : <WifiOff size={14} />}
-                                    {pendingPeerId ? 'Device Online' : 'Cloud Sync'}
-                                </div>
+                                <div className="text-xs font-semibold text-violet-200">{pendingUser.phone} · {pendingUser.birthDate && pendingUser.address ? 'Profil lengkap' : 'Kontak WhatsApp'}</div>
                             </div>
 
                             {/* Progress Card */}

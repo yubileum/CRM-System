@@ -59,7 +59,7 @@ export const StampGrid: React.FC<StampGridProps> = ({ user, onResetStamps }) => 
       <div className="flex justify-between items-center mb-8">
         <div>
           <h3 className="text-xl sm:text-2xl font-black text-gray-900 leading-none flex items-center gap-2">
-            <Star size={20} sm:size={24} className="text-brand-500" />
+            <Star size={20}  className="text-brand-500" />
             Loyalty Card
           </h3>
           <p className="text-[10px] sm:text-sm text-gray-600 font-medium mt-1.5">Collect {totalSlots} stamps for your reward</p>
@@ -121,7 +121,7 @@ export const StampGrid: React.FC<StampGridProps> = ({ user, onResetStamps }) => 
                   ) : (
                     <div className="relative w-full h-full flex items-center justify-center p-1 sm:p-2">
                       <img
-                        src="/dice-logo.png"
+                        src={brandConfig.logoUrl}
                         alt="Stamped"
                         className={`w-full h-full object-contain ${isNew ? 'animate-bounce' : ''}`}
                       />

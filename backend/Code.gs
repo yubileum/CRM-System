@@ -1,12 +1,9 @@
-/**
- * DICE BACKEND - V16 (Added Total Stamps / lifetime stamp count)
- * 1. Run 'setup' function manually first to authorize scopes.
- * 2. Deploy as Web App -> Execute as: "Me", Access: "Anyone".
- * COLUMN ORDER: id | name | email | phone | address | referralCode | birthDate | currentStamps | maxStamps | createdAt | totalStamps
- */
-
+// Loyalink | WA Membership API
 function setup() {
-  const doc = SpreadsheetApp.getActiveSpreadsheet();
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('ADMIN_PASSWORD')) props.setProperty('ADMIN_PASSWORD',Utilities.getUuid()+Utilities.getUuid());
+  const doc = database_();
+  const contacts = waContacts_(doc);
   getOrCreateSheet(doc, 'Users', [
       'id', 'name', 'email', 'phone', 'address', 'referralCode', 'birthDate', 'currentStamps', 'maxStamps', 'createdAt', 'totalStamps'
   ]);
@@ -28,106 +25,139 @@ function setup() {
   getOrCreateSheet(doc, 'WATemplates', [
       'key', 'template'
   ]);
-  Logger.log("Setup Complete. You can now Deploy.");
+  syncContacts_(doc,doc.getSheetByName('Users'),contacts);
+  console.log('Loyalink ready: '+contacts.size+' contacts');
+
 }
 
-function doGet(e) { return handleRequest(e); }
-function doPost(e) { return handleRequest(e); }
-
-function handleRequest(e) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) {
-    return jsonResponse({ success: false, error: "Server busy, please try again." });
+// Loyalink. Standalone Apps Script. Never write to Sheet1 or Sinkron.
+function database_() {
+  return SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('WA_SHEET_ID'));
+}
+function phone_(v) {
+  const n = String(v || '').replace(/\D/g, '').replace(/^0/, '62');
+  return /^8\d{8,11}$/.test(n) ? '62' + n : n;
+}
+function birthday_(v) {
+  const s = String(v || '').trim();
+  const parts = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  const iso = parts ? parts[3]+'-'+parts[2].padStart(2,'0')+'-'+parts[1].padStart(2,'0') : s;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const d = new Date(iso+'T00:00:00Z');
+  return Number.isFinite(+d) && d.toISOString().slice(0,10)===iso && +d<Date.now() ? iso : '';
+}
+function safe_(value) {
+  const s = String(value || '').trim();
+  return /^[=+@-]/.test(s) ? "'"+s : s;
+}
+function waContacts_(doc) {
+  const source = doc.getSheetByName('Sheet1');
+  const [header,...rows] = source.getRange(1,1,source.getLastRow(),7).getDisplayValues();
+  if (header.slice(0,4).join('|')!=='Name|Handphone|Tanggal Lahir|Domisili') throw Error('WA schema');
+  const contacts = new Map();
+  for (const [name,number,dob,city,response,status,first] of rows) {
+    const phone = phone_(number);
+    if (!/^[1-9]\d{6,14}$/.test(phone)) continue;
+    if (contacts.has(phone)) throw Error('Duplicate WA number');
+    const created = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(first) ? first.replace(' ','T')+'+07:00' : '';
+    contacts.set(phone,{phone,name:name||'Member',city,birth:birthday_(dob),status,created});
   }
-  
+  return contacts;
+}
+
+// Match by canonical phone, never by position in the formula-backed WA sheet.
+function syncContacts_(doc,users,contacts) {
+  const old = users.getDataRange().getValues().slice(1);
+  const index = new Map(old.map((r,i)=>[phone_(r[3]),i]));
+  const add = [];
+  const max = getCheckpointConfiguration(doc).maxStamps;
+  contacts.forEach(c=>{
+    const i=index.get(c.phone);
+    const fields=[safe_(c.name),'',c.phone,safe_(c.city),'WhatsApp',c.birth];
+    if (i===undefined) {
+      add.push(['mem-'+Utilities.getUuid(),...fields,0,max,c.created||new Date().toISOString(),0]);
+    } else {
+      const r=old[i];
+      if (String(r[1])!==c.name || String(r[4])!==c.city || formatDate(r[6])!==c.birth || +r[8]!==max) {
+        users.getRange(i+2,2,1,6).setNumberFormat('@').setValues([fields]);
+        users.getRange(i+2,9).setValue(max);
+      }
+    }
+  });
+  if (add.length) {
+    const start=users.getLastRow()+1;
+    if (start+add.length-1>users.getMaxRows()) users.insertRowsAfter(users.getMaxRows(),add.length);
+    users.getRange(start,2,add.length,6).setNumberFormat('@');
+    users.getRange(start,1,add.length,11).setValues(add);
+  }
+  SpreadsheetApp.flush();
+}
+function session_(role,id) {
+  const token=Utilities.getUuid()+Utilities.getUuid();
+  CacheService.getScriptCache().put('session:'+token,JSON.stringify({role,id}),7200);
+  return token;
+}
+function allowed_(session,req) {
+  if (!session) return false;
+  if (session.role==='admin') return true;
+  if (session.role!=='member' || !session.id) return false;
+  if (req.action==='getUser') return session.id===req.id;
+  return ['getHistory','getUserVouchers','redeemVoucher'].includes(req.action) && session.id===req.userId;
+}
+function login_(doc,req,users) {
+  const admin=req.action==='adminLogin';
+  const phone=phone_(req.username);
+  const cache=CacheService.getScriptCache();
+  const key='attempts:'+(admin?'admin':phone.slice(0,16));
+  const tries=Number(cache.get(key)||0);
+  const denied={success:false,error:'Nomor atau tanggal lahir belum cocok. Lengkapi profil lewat WhatsApp jika diperlukan.'};
+  if (tries>=8) return {success:false,error:'Coba kembali dalam 5 menit.'};
+  if (admin) {
+    const secret=PropertiesService.getScriptProperties().getProperty('ADMIN_PASSWORD');
+    if (secret && req.username==='admin' && req.password===secret) {
+      cache.remove(key);
+      return {success:true,token:session_('admin','admin')};
+    }
+    denied.error='Kredensial admin tidak cocok.';
+  } else {
+    const contacts=waContacts_(doc);
+    const c=contacts.get(phone);
+    if (c && c.birth && c.birth===birthday_(req.password)) {
+      syncContacts_(doc,users,new Map([[phone,c]]));
+      const r=users.getDataRange().getValues().slice(1).find(row=>phone_(row[3])===phone);
+      cache.remove(key);
+      return {success:true,user:mapRowToUser(r,[]),token:session_('member',r[0])};
+    }
+  }
+  cache.put(key,String(tries+1),300);
+  return denied;
+}
+
+function doGet() { return jsonResponse({service:'Loyalink',version:1}); }
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return jsonResponse({success:false,error:'Server sibuk. Coba lagi.'});
   try {
-    const doc = SpreadsheetApp.getActiveSpreadsheet();
-    let requestData = e.parameter || {};
-    if (e.postData && e.postData.contents) {
-      try {
-        const jsonBody = JSON.parse(e.postData.contents);
-        requestData = { ...requestData, ...jsonBody };
-      } catch (err) {}
+    const requestData=JSON.parse(e.postData.contents);
+    const action=requestData.action;
+    const cache=CacheService.getScriptCache();
+    const key='session:'+String(requestData.token||'').slice(0,80);
+    const session=JSON.parse(cache.get(key)||'null');
+    if (action==='logout') { cache.remove(key); return jsonResponse({success:true}); }
+    if (!['login','adminLogin','getCheckpointConfig'].includes(action) && !allowed_(session,requestData))
+      return jsonResponse({success:false,code:'AUTH',error:'Silakan masuk kembali.'});
+    const doc=database_();
+    const usersSheet=doc.getSheetByName('Users');
+    const txSheet=doc.getSheetByName('Transactions');
+    if (action==='login'||action==='adminLogin') return jsonResponse(login_(doc,requestData,usersSheet));
+    if (['getAll','getDashboardData','lookupPhone'].includes(action))
+      syncContacts_(doc,usersSheet,waContacts_(doc));
+    let result={success:false};
+    if (action==='lookupPhone') {
+      const phone=phone_(requestData.phone);
+      const row=usersSheet.getDataRange().getValues().slice(1).find(r=>phone_(r[3])===phone);
+      result=row?{success:true,user:mapRowToUser(row,[])}:{success:false};
     }
-
-    const action = requestData.action;
-    const usersSheet = getOrCreateSheet(doc, 'Users', [
-      'id', 'name', 'email', 'phone', 'address', 'referralCode', 'birthDate', 'currentStamps', 'maxStamps', 'createdAt', 'totalStamps'
-    ]);
-
-    const txSheet = getOrCreateSheet(doc, 'Transactions', [
-      'id', 'userId', 'type', 'amount', 'timestamp', 'dateString'
-    ]);
-
-    ensureTotalStampsColumn(usersSheet, txSheet);
-
-    let result = { success: false };
-
-    if (action === 'register') {
-      const allUsers = usersSheet.getDataRange().getValues();
-      const inputPhone = String(requestData.phone || '').trim().replace(/\s/g, '');
-      
-      const exists = allUsers.slice(1).some(row => String(row[3]).trim().replace(/\s/g, '') === inputPhone);
-      
-      if (exists) {
-        result = { success: false, error: "Phone number already registered." };
-      } else {
-        const userId = requestData.id || 'user-' + new Date().getTime();
-        const now = new Date();
-
-        // New members get 1 free welcome stamp on sign-up
-        const newUser = [
-          userId,
-          requestData.name,
-          requestData.email,
-          String(requestData.phone || '').trim(),
-          requestData.address || '',
-          String(requestData.adminReferral || '').trim(),  // referralCode
-          String(requestData.birthDate || '').trim(),
-          1,   // currentStamps (welcome stamp)
-          10,  // maxStamps
-          now.toISOString(),
-          1    // totalStamps (lifetime)
-        ];
-        usersSheet.appendRow(newUser);
-        txSheet.appendRow(['tx-' + now.getTime(), userId, 'add', 1, now.getTime(), now.toISOString()]);
-        SpreadsheetApp.flush();
-
-        // Check if the welcome stamp itself lands on a reward checkpoint
-        const checkpointConfig = getCheckpointConfiguration(doc);
-        const checkpoint = checkIfCheckpoint(1, checkpointConfig);
-        let newVoucher = null;
-        if (checkpoint) {
-          newVoucher = generateVoucher(doc, userId, 1, checkpoint.reward);
-        }
-
-        const history = getTransactionsForUser(txSheet, userId);
-        result = { success: true, user: mapRowToUser(newUser, history), voucher: newVoucher };
-      }
-    }
-
-    else if (action === 'login') {
-      const allUsers = usersSheet.getDataRange().getValues();
-      const inputPhone = String(requestData.username || '').trim().replace(/\s/g, '');
-      const inputBirth = String(requestData.password || '').trim();
-
-      if (allUsers.length <= 1) {
-         result = { success: false, error: "Database is empty." };
-      } else {
-         const row = allUsers.slice(1).find(r => {
-           const sheetPhone = String(r[3]).trim().replace(/\s/g, '');
-           const sheetDate = formatDate(r[6]); // birthDate is now col index 6
-           return sheetPhone === inputPhone && sheetDate === inputBirth;
-         });
-
-         if (row) {
-           result = { success: true, user: mapRowToUser(row, []) };
-         } else {
-           result = { success: false, error: "Invalid phone number or birth date." };
-         }
-      }
-    }
-
     else if (action === 'getUser') {
       const userId = String(requestData.id).trim();
       const allUsers = usersSheet.getDataRange().getValues();
@@ -159,28 +189,24 @@ function handleRequest(e) {
         const maxStamps = parseInt(allUsers[userIndex + 1][8] || 10);    // maxStamps now col 8
         const totalStamps = parseInt(allUsers[userIndex + 1][10] || 0); // lifetime total, col 10 (0-indexed)
 
-        if (currentStamps < maxStamps) {
-          const newStampCount = currentStamps + 1;
-          const newTotalStamps = totalStamps + 1;
-          usersSheet.getRange(realRow, 8).setValue(newStampCount); // currentStamps is col 8 (1-indexed)
-          usersSheet.getRange(realRow, 11).setValue(newTotalStamps); // totalStamps is col 11 (1-indexed)
-          const now = new Date();
-          txSheet.appendRow(['tx-' + now.getTime(), userId, 'add', 1, now.getTime(), now.toISOString()]);
-          SpreadsheetApp.flush();
-          
-          // Check if this stamp count is a checkpoint
-          const checkpointConfig = getCheckpointConfiguration(doc);
-          const checkpoint = checkIfCheckpoint(newStampCount, checkpointConfig);
+        const count = Number(requestData.count ?? 1);
+        if (Number.isInteger(count) && count>0 && currentStamps+count<=maxStamps) {
+          const newStampCount = currentStamps+count;
+          const newTotalStamps = totalStamps+count;
+          const config = getCheckpointConfiguration(doc);
           let newVoucher = null;
-          
-          if (checkpoint) {
-            // Generate voucher for this checkpoint
-            newVoucher = generateVoucher(doc, userId, newStampCount, checkpoint.reward);
+          const now = new Date();
+          txSheet.appendRow(['tx-'+Utilities.getUuid(), userId, 'add', count, now.getTime(), now.toISOString()]);
+          for (let n=currentStamps+1; n<=newStampCount; n++) {
+            const checkpoint=checkIfCheckpoint(n, config);
+            if (checkpoint) newVoucher=generateVoucher(doc,userId,n,checkpoint.reward);
           }
-          
+          usersSheet.getRange(realRow,8).setValue(newStampCount);
+          usersSheet.getRange(realRow,11).setValue(newTotalStamps);
+          SpreadsheetApp.flush();
           const history = getTransactionsForUser(txSheet, userId);
           const updatedRow = [...allUsers[userIndex + 1]];
-          updatedRow[6] = newStampCount;
+          updatedRow[7] = newStampCount;
           updatedRow[10] = newTotalStamps;
           result = {
             success: true, 
@@ -195,7 +221,7 @@ function handleRequest(e) {
     
     else if (action === 'getAll') {
        const allUsers = usersSheet.getDataRange().getValues().slice(1);
-       result = { users: allUsers.map(r => mapRowToUser(r, [])) };
+       result = { success: true, users: allUsers.map(r => mapRowToUser(r, [])) };
     }
 
     // NEW: Get checkpoint configuration
@@ -241,12 +267,18 @@ function handleRequest(e) {
       const configSheet = getOrCreateSheet(doc, 'CheckpointConfig', ['maxStamps', 'checkpoints']);
       const maxStamps = parseInt(requestData.maxStamps) || 10;
       const checkpoints = requestData.checkpoints || [];
+      if (!Number.isInteger(maxStamps) || maxStamps<1 || maxStamps>100 || !Array.isArray(checkpoints) ||
+          checkpoints.some(cp=>!Number.isInteger(cp.stampCount)||cp.stampCount<1||cp.stampCount>maxStamps||!String(cp.reward||'').trim()) ||
+          new Set(checkpoints.map(cp=>cp.stampCount)).size!==checkpoints.length ||
+          usersSheet.getDataRange().getValues().slice(1).some(r=>Number(r[7])>maxStamps))
+        return jsonResponse({success:false,error:'Periksa batas dan hadiah stamp.'});
       
       // Clear existing data (except header)
       if (configSheet.getLastRow() > 1) {
         configSheet.deleteRows(2, configSheet.getLastRow() - 1);
       }
       
+      if(usersSheet.getLastRow()>1) usersSheet.getRange(2,9,usersSheet.getLastRow()-1,1).setValue(maxStamps);
       // Add new configuration
       configSheet.appendRow([
         maxStamps,
@@ -339,7 +371,7 @@ function handleRequest(e) {
           
           // Log transaction
           txSheet.appendRow([
-            'tx-' + now.getTime(),
+            'tx-' + Utilities.getUuid(),
             userId,
             'voucher_redeemed',
             1,
@@ -529,8 +561,8 @@ function handleRequest(e) {
       }
 
       // --- Birthday ---
-      const todayMonth = now.getMonth() + 1; // 1-indexed
-      const todayDay = now.getDate();
+      const todayMonth = Number(Utilities.formatDate(now,'Asia/Jakarta','MM'));
+      const todayDay = Number(Utilities.formatDate(now,'Asia/Jakarta','dd'));
 
       var birthdayToday = [];
       var birthdayThisMonth = [];
@@ -706,9 +738,9 @@ function handleRequest(e) {
       // Append each admin
       admins.forEach(function(admin) {
         adminSheet.appendRow([
-          admin.id || 'admin-' + new Date().getTime(),
-          String(admin.name || '').trim(),
-          String(admin.code || '').trim()
+          safe_(admin.id) || Utilities.getUuid(),
+          safe_(admin.name),
+          safe_(admin.code)
         ]);
       });
       SpreadsheetApp.flush();
@@ -755,7 +787,7 @@ function handleRequest(e) {
         const realRow = userIndex + 2;
         usersSheet.getRange(realRow, 8).setValue(0); // reset currentStamps (col 8, 1-indexed)
         const now = new Date();
-        txSheet.appendRow(['tx-' + now.getTime(), userId, 'reset', 0, now.getTime(), now.toISOString()]);
+        txSheet.appendRow(['tx-' + Utilities.getUuid(), userId, 'reset', 0, now.getTime(), now.toISOString()]);
         SpreadsheetApp.flush();
 
         const updatedRow = [...allUsers[userIndex + 1]];
@@ -786,7 +818,7 @@ function handleRequest(e) {
         tplSheet.deleteRows(2, tplSheet.getLastRow() - 1);
       }
       Object.keys(templates).forEach(function(key) {
-        tplSheet.appendRow([key, String(templates[key] || '')]);
+        tplSheet.appendRow([safe_(key), safe_(templates[key])]);
       });
       SpreadsheetApp.flush();
       result = { success: true, templates: templates };
@@ -798,9 +830,9 @@ function handleRequest(e) {
 
     return jsonResponse(result);
   } catch (err) {
-    return jsonResponse({ success: false, error: err.toString() });
+    return jsonResponse({ success: false, error: 'Layanan Loyalink sedang tidak tersedia.' });
   } finally {
-    lock.releaseLock();
+    SpreadsheetApp.flush(); lock.releaseLock();
   }
 }
 
@@ -827,9 +859,10 @@ function getOrCreateSheet(doc, name, headers) {
       sheet.appendRow([
         10,
         JSON.stringify([
-          { stampCount: 3, reward: 'Free iced tea' },
-          { stampCount: 5, reward: 'Free drink upgrade' },
-          { stampCount: 10, reward: 'Free beverage' }
+          { stampCount: 3, reward: 'Free Lychee Tea' },
+          { stampCount: 5, reward: 'Diskon 15% off game' },
+          { stampCount: 7, reward: 'Free french fries' },
+          { stampCount: 10, reward: 'Free All days pass' }
         ])
       ]);
     }
@@ -853,6 +886,7 @@ function getTransactionsForUser(sheet, userId) {
 function mapRowToUser(row, history) {
   return {
     id: row[0],
+    username: String(row[3]),
     name: row[1],
     email: row[2],
     phone: row[3],
@@ -865,41 +899,6 @@ function mapRowToUser(row, history) {
     totalStamps: parseInt(row[10] || 0), // lifetime stamps earned, never reset
     history: history
   };
-}
-
-/**
- * Migration: adds the 'totalStamps' column to older Users sheets that predate it.
- * Backfills each user's lifetime total from their 'add' transaction history,
- * falling back to their current stamp count if no transaction history exists.
- * No-op once the column is present.
- */
-function ensureTotalStampsColumn(usersSheet, txSheet) {
-  const lastCol = usersSheet.getLastColumn();
-  const headers = usersSheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  if (headers.indexOf('totalStamps') !== -1) return;
-
-  const totalStampsCol = lastCol + 1;
-  usersSheet.getRange(1, totalStampsCol).setValue('totalStamps');
-
-  const lastRow = usersSheet.getLastRow();
-  if (lastRow < 2) return;
-
-  const earnedPerUser = {};
-  txSheet.getDataRange().getValues().slice(1).forEach(function(r) {
-    if (r[2] !== 'add') return;
-    const uid = String(r[1]);
-    earnedPerUser[uid] = (earnedPerUser[uid] || 0) + Number(r[3] || 1);
-  });
-
-  const userRows = usersSheet.getRange(2, 1, lastRow - 1, 8).getValues(); // id (col1) + currentStamps (col8)
-  const backfill = userRows.map(function(row) {
-    const uid = String(row[0]);
-    const currentStamps = parseInt(row[7] || 0);
-    const earned = earnedPerUser[uid] || 0;
-    return [Math.max(earned, currentStamps)];
-  });
-
-  usersSheet.getRange(2, totalStampsCol, backfill.length, 1).setValues(backfill);
 }
 
 function jsonResponse(data) {
@@ -933,7 +932,7 @@ function generateVoucher(doc, userId, stampCount, rewardName) {
     voucherId,
     userId,
     stampCount,
-    rewardName,
+    safe_(rewardName),
     now.toISOString(),
     expiresAt.toISOString(),
     '', // redeemedAt - empty initially
@@ -947,7 +946,7 @@ function generateVoucher(doc, userId, stampCount, rewardName) {
     'id', 'userId', 'type', 'amount', 'timestamp', 'dateString'
   ]);
   txSheet.appendRow([
-    'tx-' + now.getTime(),
+    'tx-' + Utilities.getUuid(),
     userId,
     'voucher_earned',
     1,

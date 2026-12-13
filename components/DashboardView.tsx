@@ -10,8 +10,8 @@ import { getAvailableWeeks, downloadWeeklyExcel, type WeekOption } from '../serv
 
 // ─── Brand Colors ─────────────────────────────────────────────────────────────
 const C = {
-  green:    '#006B3F',
-  greenMid: '#008f55',
+  green:    '#6d36db',
+  greenMid: '#8454ea',
   greenLt:  '#00c471',
   greenDim: '#003d24',
   amber:    '#f59e0b',

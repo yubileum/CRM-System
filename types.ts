@@ -1,7 +1,6 @@
 export interface User {
   id: string;
   username: string;
-  password?: string; // Stored in DB
   name: string; // Display name
   email: string;
   phone: string;

@@ -2,17 +2,15 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Footer } from './Footer';
 import QRCode from 'react-qr-code';
 import { User, StampConfig, StampEvent, Voucher } from '../types';
-import { getSessionUser, subscribeToGlobalUpdates, getUserHistory, resetStampsForUser } from '../services/storage';
-import { initializeHost } from '../services/connection';
+import { getSessionUser, subscribeToGlobalUpdates, getUserHistory } from '../services/storage';
 import { StampGrid } from './StampGrid';
 import { CheckpointRewardPopup } from './CheckpointRewardPopup';
 import { MyVouchers } from './MyVouchers';
 import { VoucherRedemptionPopup } from './VoucherRedemptionPopup';
 import { Sparkles, History, LogOut, Wifi, WifiOff, Scan, Gift, TrendingUp, Award, Zap, X, Ticket } from 'lucide-react';
-import { getRewardInsight } from '../services/geminiService';
 import { getBrandConfig } from '../services/branding';
 import { getStampConfig, fetchStampConfig } from '../services/stampConfig';
-import { getActiveVouchers, redeemVoucher as redeemVoucherAPI, clearVoucherCache } from '../services/voucherService';
+import { getActiveVouchers, redeemVoucher as redeemVoucherAPI } from '../services/voucherService';
 
 interface MemberViewProps {
   currentUser: User;
@@ -21,16 +19,11 @@ interface MemberViewProps {
 
 export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout }) => {
   const [user, setUser] = useState<User>(currentUser);
-  const [aiInsight, setAiInsight] = useState<string>('');
-  const [loadingAi, setLoadingAi] = useState<boolean>(false);
-  const [peerId, setPeerId] = useState<string>('');
   const [isConnected, setIsConnected] = useState<boolean>(false);
-  const [scanNotification, setScanNotification] = useState<boolean>(false);
   const [showQR, setShowQR] = useState<boolean>(false);
   const [showHistory, setShowHistory] = useState<boolean>(false);
   const [historyEvents, setHistoryEvents] = useState<StampEvent[]>(user.history || []);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
-  const peerRef = useRef<any>(null);
   const brandConfig = getBrandConfig();
   const [stampConfig, setStampConfig] = useState<StampConfig>(getStampConfig());
 
@@ -51,12 +44,6 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
   const latestUserRef = useRef<User>(user);
   useEffect(() => { latestUserRef.current = user; }, [user]);
 
-  useEffect(() => {
-    if ("Notification" in window && Notification.permission === "default") {
-      Notification.requestPermission();
-    }
-  }, []);
-
   // Load active voucher count
   useEffect(() => {
     const loadVoucherCount = async () => {
@@ -68,12 +55,13 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
       }
     };
     loadVoucherCount();
-  }, [user.id]);
+  }, [user.id, user.totalStamps]);
 
   useEffect(() => {
     const fetchLatest = async (isManual = false) => {
       try {
         const updated = await getSessionUser(isManual);
+        setIsConnected(!!updated);
         if (updated) {
           if (JSON.stringify(updated) !== JSON.stringify(latestUserRef.current)) {
             setUser(updated);
@@ -87,10 +75,11 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
     // Initial silent sync
     fetchLatest();
 
-    // Polling every 5 seconds instead of 10
-    const interval = setInterval(() => fetchLatest(false), 5000);
-    return () => clearInterval(interval);
-  }, []);
+    const refresh = () => { if (!document.hidden) void fetchLatest(true); };
+    const interval = setInterval(refresh, showQR ? 6000 : 45000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { clearInterval(interval); document.removeEventListener('visibilitychange',refresh); };
+  }, [showQR]);
 
   useEffect(() => {
     const unsubscribe = subscribeToGlobalUpdates(async () => {
@@ -99,74 +88,19 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
     });
 
     // Listen for voucher earned events
-    const voucherChannel = new BroadcastChannel('dice_global_sync');
+    const voucherChannel = new BroadcastChannel('loyalink_global_sync');
     const handleVoucherEvent = (event: MessageEvent) => {
-      if (event.data?.type === 'VOUCHER_EARNED' && event.data?.voucher) {
+      if (event.data?.type === 'VOUCHER_EARNED' && event.data?.voucher?.userId === user.id) {
         handleVoucherEarned(event.data.voucher);
       }
     };
     voucherChannel.addEventListener('message', handleVoucherEvent);
 
-    const initP2P = async () => {
-      const { peer, peerId: id } = await initializeHost(
-        user,
-        async (cmd, payload) => {
-          if (cmd === 'ADD_STAMP') {
-            const count = payload?.count || 1;
-
-            if ("Notification" in window && Notification.permission === "granted") {
-              new Notification("Stamp Added!", {
-                body: `You received ${count} new stamp${count > 1 ? 's' : ''}!`,
-                icon: '/favicon.ico'
-              });
-            }
-            if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-
-            setUser(prev => {
-              const newStamps = Math.min(prev.stamps + count, prev.maxStamps);
-              const newHistory = [...prev.history, {
-                id: `temp-${Date.now()}`,
-                timestamp: Date.now(),
-                type: 'add' as const,
-                amount: count
-              }];
-              return { ...prev, stamps: newStamps, history: newHistory };
-            });
-
-            setTimeout(async () => {
-              const updated = await getSessionUser(true); // Force fetch after P2P stamp
-              if (updated) setUser(updated);
-            }, 1000); // Wait a bit for backend to process;
-
-            return true;
-          }
-
-          if (cmd === 'SCAN_ALERT') {
-            setScanNotification(true);
-            setTimeout(() => setScanNotification(false), 3000);
-
-            if (navigator.vibrate) navigator.vibrate(100);
-            return true;
-          }
-
-          return false;
-        },
-        () => latestUserRef.current
-      );
-
-      peerRef.current = peer;
-      if (id) {
-        setPeerId(id);
-        setIsConnected(true);
-      }
-    };
-
-    initP2P();
     return () => {
       unsubscribe();
       voucherChannel.removeEventListener('message', handleVoucherEvent);
       voucherChannel.close();
-      if (peerRef.current) peerRef.current.destroy();
+
     };
   }, []);
 
@@ -179,20 +113,6 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
     } finally {
       setLoadingHistory(false);
     }
-  };
-
-  const handleAskAi = async () => {
-    setLoadingAi(true);
-    const text = await getRewardInsight(user);
-    setAiInsight(text);
-    setLoadingAi(false);
-  };
-
-  // Voucher handlers
-  const handleResetStamps = async () => {
-    await resetStampsForUser(user.id);
-    const updated = await getSessionUser(true);
-    if (updated) setUser(updated);
   };
 
   const handleVoucherEarned = (voucher: Voucher) => {
@@ -215,7 +135,6 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
       const result = await redeemVoucherAPI(selectedVoucher.id, user.id);
       if (result.success) {
         // Clear cache and refresh count
-        clearVoucherCache(user.id);
         const activeVouchers = await getActiveVouchers(user.id);
         setActiveVoucherCount(activeVouchers.length);
       } else {
@@ -227,15 +146,7 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
     }
   };
 
-  const qrPayload = {
-    id: user.id,
-    pid: peerId || '',
-    n: user.name,
-    s: user.stamps,
-    m: user.maxStamps
-  };
-  const qrData = JSON.stringify(qrPayload);
-
+  const qrData = JSON.stringify({id:user.id});
   const progress = (user.stamps / user.maxStamps) * 100;
   const stampsRemaining = user.maxStamps - user.stamps;
 
@@ -288,13 +199,6 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
       <main className="relative z-10 flex-1 max-w-2xl w-full mx-auto p-6 flex flex-col gap-6 pb-12">
 
         {/* Scan Notification */}
-        {scanNotification && (
-          <div className="fixed top-24 left-1/2 -translate-x-1/2 z-50 bg-gradient-to-r from-brand-600 to-brand-500 text-white px-6 py-4 rounded-2xl shadow-2xl shadow-brand-500/50 flex items-center gap-3 animate-in fade-in slide-in-from-top-4">
-            <Scan size={20} className="animate-pulse" />
-            <span className="font-bold">Admin is scanning your code...</span>
-          </div>
-        )}
-
         {/* Hero Card - User Info & Progress */}
         <div className="bg-gradient-to-br from-brand-600 via-brand-500 to-brand-700 rounded-3xl shadow-2xl shadow-brand-500/30 overflow-hidden relative">
           {/* Animated background pattern */}
@@ -315,12 +219,12 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
             </div>
 
             {/* User Info */}
-            <div className="flex items-center gap-4 mb-6">
+            <div className="flex items-center gap-4 mb-6 pt-9 sm:pt-0 sm:pr-20">
               <div className="w-16 h-16 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center text-white font-black text-3xl border-2 border-white/30 shadow-xl">
                 {user.name.charAt(0)}
               </div>
               <div>
-                <h2 className="text-3xl font-black text-white tracking-tight drop-shadow-lg">{user.name}</h2>
+                <h2 className="break-words text-2xl font-black text-white tracking-tight drop-shadow-lg">{user.name}</h2>
                 <p className="text-white/80 font-bold text-sm">Member since {new Date(user.createdAt || Date.now()).toLocaleDateString()}</p>
                 <p className="text-white/60 font-bold text-xs mt-0.5 flex items-center gap-1">
                   <Award size={12} className="text-white/60" />
@@ -423,7 +327,7 @@ export const MemberView: React.FC<MemberViewProps> = ({ currentUser, onLogout })
         )}
 
         {/* Stamps Grid */}
-        <StampGrid user={user} onResetStamps={handleResetStamps} />
+        <StampGrid user={user} />
 
         {/* Activity History Button (Static Card Style) */}
         <div className="mt-2 text-center">

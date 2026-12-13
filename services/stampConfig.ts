@@ -1,10 +1,9 @@
 import { StampConfig, StampCheckpoint } from '../types';
 
-const STAMP_CONFIG_CACHE_KEY = 'dice_stamp_config_cache_v1';
+const STAMP_CONFIG_CACHE_KEY = 'loyalink_stamp_config_cache_v1';
 const CACHE_DURATION = 30 * 60 * 1000; // 30 minutes (increased from 5)
 
-// API URL - same as storage.ts
-const API_URL = 'https://script.google.com/macros/s/AKfycbwJUABZ9PsGEv91FjlB33kOAsYsMm6oz77isOwtvw2JQQNSpvtwkBdby2EzyZgB7qcmVg/exec';
+import { callApi } from './api';
 
 // Default configuration (fallback)
 const DEFAULT_CONFIG: StampConfig = {
@@ -37,17 +36,7 @@ const fetchConfigFromAPI = async (): Promise<StampConfig> => {
 
     fetchInProgress = (async () => {
         try {
-            const url = new URL(API_URL);
-            url.searchParams.append('action', 'getCheckpointConfig');
-            // No cache buster needed - this is a read operation that benefits from caching
-
-            const response = await fetch(url.toString(), {
-                method: 'GET',
-                mode: 'cors'
-            });
-
-            const data = await response.json();
-
+            const data = await callApi('getCheckpointConfig');
             if (data.success && data.config) {
                 return data.config;
             }
@@ -140,19 +129,12 @@ export const fetchStampConfig = async (): Promise<StampConfig> => {
  */
 export const saveStampConfig = async (config: StampConfig): Promise<boolean> => {
     try {
-        const response = await fetch(API_URL, {
-            method: 'POST',
-            mode: 'cors',
-            body: JSON.stringify({ action: 'saveCheckpointConfig', ...config })
-        });
-
-        const data = await response.json();
-
+        const data = await callApi('saveCheckpointConfig', { ...config });
         if (data.success) {
             // Update cache
             cacheConfig(config);
             // Clear old localStorage key if it exists
-            localStorage.removeItem('dice_stamp_config_v1');
+            localStorage.removeItem('loyalink_stamp_config_v1');
             return true;
         }
 
@@ -176,6 +158,6 @@ export const getCheckpointReward = (stampCount: number): string | null => {
 
 export const resetStampConfig = (): void => {
     localStorage.removeItem(STAMP_CONFIG_CACHE_KEY);
-    localStorage.removeItem('dice_stamp_config_v1');
+    localStorage.removeItem('loyalink_stamp_config_v1');
     console.log('Stamp configuration cache cleared');
 };
